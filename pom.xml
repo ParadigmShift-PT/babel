@@ -6,7 +6,7 @@
 
     <groupId>pt.paradigmshift.babel</groupId>
     <artifactId>babel-core</artifactId>
-    <version>1.0.0</version>
+    <version>1.0.1</version>
     <name>Babel Core</name>
     <description>
         Distributed protocol framework for swarm and peer-to-peer systems.

@@ -53,9 +53,12 @@ public class ServiceMessage {
      * @throws Exception if {@code rid} is neither a probe nor an announce identifier
      */
     public ServiceMessage(byte[] rid, String serviceName, Host serviceHost, Host discoveryHost, boolean isDiscoverable) throws Exception {
-    	if (Arrays.compare(rid, probeID) == 0)
+    	// Arrays.equals (not Arrays.compare) so this runs on Android API < 33:
+    	// Arrays.compare(byte[],byte[]) was only added in API 33, causing a
+    	// NoSuchMethodError on API 30 devices (e.g. the TV/STB peer).
+    	if (Arrays.equals(rid, probeID))
     		this.id = ServiceMessage.probeID;
-    	else if (Arrays.compare(rid, announceID) == 0) 
+    	else if (Arrays.equals(rid, announceID))
     		this.id = ServiceMessage.announceID;
     	else
     		throw new Exception("Malformed ServiceMessage. No valid identifier: " + rid);

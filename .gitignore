@@ -197,3 +197,6 @@ META-INF
 .vscode
 
 # End of https://www.gitignore.io/api/java,maven,eclipse,intellij
+
+# Claude Code per-project guidance (local, not committed)
+CLAUDE.md

@@ -53,6 +53,17 @@ directly from Babel through the corresponding `*ChannelInitializer` classes.
 
 ## Usage
 
+### Loading configuration & launch arguments
+
+`Babel.loadConfig(String[] args, String defaultConfigFile)` selects the properties file from the launch flag **`-conf <path>`** (handled by `extractConfigFileFromArguments`); without it, `defaultConfigFile` is used. The file is read from the filesystem first, then as a classpath resource if not found on disk. **Every other argument must be `key=value`** and is applied as a property override — an argument *without* `=` throws `InvalidParameterException: Unknown parameter: <arg>` and aborts startup.
+
+```bash
+# load a specific file and override two properties
+java -jar your-app.jar -conf /etc/your-app/app.properties babel.port=6000 some.key=value
+```
+
+> The flag is **`-conf`**, not `-config`/`--config`. A mis-named flag is treated as a (malformed) `key=value` override and aborts startup rather than being ignored.
+
 Add to your `pom.xml`:
 
 ```xml

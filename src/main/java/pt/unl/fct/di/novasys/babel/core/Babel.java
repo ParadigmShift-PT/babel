@@ -50,6 +50,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.PriorityBlockingQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -136,7 +137,18 @@ public class Babel {
 	private DNSSelfConfigurationProtocol dnsSelfConfiguration;
 
 	// Timers
-	private final Map<Long, TimerEvent> allTimers;
+	/**
+	 * Registry of every timer Babel is currently monitoring, keyed by timer id.
+	 * <p>
+	 * Babel is a singleton, so this map is shared by every protocol in the process and is
+	 * written from every protocol's own event thread (each arms and cancels its timers from
+	 * its own handler) as well as from the timer thread, which evicts one-shots as they fire.
+	 * It must therefore be a concurrent map: a plain {@code HashMap} here can lose an entry,
+	 * spin on a resize, or corrupt its table when two protocols arm or cancel at the same
+	 * moment. The map is also the authority on whether a timer is still live — see
+	 * {@link #timerLoop()} and {@link #cancelTimer(long)}.
+	 */
+	private final ConcurrentMap<Long, TimerEvent> allTimers;
 	private final PriorityBlockingQueue<TimerEvent> timerQueue;
 	private final Thread timersThread;
 
@@ -162,7 +174,7 @@ public class Babel {
 		this.discoveries = new ArrayList<>();
 
 		// Timers
-		allTimers = new HashMap<>();
+		allTimers = new ConcurrentHashMap<>();
 		timerQueue = new PriorityBlockingQueue<>();
 		timersCounter = new AtomicLong();
 		timersThread = new Thread(this::timerLoop);
@@ -198,11 +210,28 @@ public class Babel {
 
 			if (toSleep <= 0) {
 				TimerEvent t = timerQueue.remove();
+				if (!t.isPeriodic()) {
+					// A one-shot is no longer monitored once it has fired. Evicting it here is
+					// what keeps allTimers bounded: it used to be emptied only by cancelTimer,
+					// so every one-shot nobody cancelled stayed for the life of the process.
+					allTimers.remove(t.getUuid(), t);
+				}
 				// Deliver
 				t.getConsumer().deliverInternalEvent(t);
 				if (t.isPeriodic()) {
-					t.setTriggerTime(now + t.getPeriod());
-					timerQueue.add(t);
+					// Re-arm only if the timer is still registered, and hold the event's monitor
+					// while deciding. cancelTimer takes the same monitor around its queue removal,
+					// so either this sees the entry already gone and does not re-add, or it
+					// re-adds and the cancel that follows removes what was added. Without this,
+					// a cancel landing between the dequeue above and the add below would report
+					// success and leave a periodic event in the queue that is no longer in
+					// allTimers, and so can never be cancelled again.
+					synchronized (t) {
+						if (allTimers.get(t.getUuid()) == t) {
+							t.setTriggerTime(now + t.getPeriod());
+							timerQueue.add(t);
+						}
+					}
 				}
 			} else {
 				try {
@@ -721,8 +750,11 @@ public class Babel {
 	long setupTimer(ProtoTimer t, GenericProtocol consumer, long timeout) {
 		long id = timersCounter.incrementAndGet();
 		TimerEvent newTimer = new TimerEvent(t, id, consumer, getMillisSinceStart() + timeout, false, -1);
-		timerQueue.add(newTimer);
+		// Register before queueing: the timer thread evicts a fired one-shot from allTimers, so
+		// an event that reached the queue first could be fired and evicted before it was ever
+		// put there, leaving a registration nothing will ever remove.
 		allTimers.put(newTimer.getUuid(), newTimer);
+		timerQueue.add(newTimer);
 		timersThread.interrupt();
 		return id;
 	}
@@ -731,6 +763,14 @@ public class Babel {
 	 * Cancels a timer that was being monitored by Babel Babel will forget that the
 	 * timer exists Called by {@link GenericProtocol}. Do not evoke directly.
 	 *
+	 * <p>
+	 * Cancelling stops every future occurrence of the timer. An occurrence that has already
+	 * been handed to the consumer's event queue is in flight and will still be handled: the
+	 * cancel cannot reach into a queue Babel no longer owns the event in.
+	 * <p>
+	 * A one-shot that has already fired is no longer monitored, so cancelling it returns
+	 * {@code null}, exactly as cancelling an unknown id does.
+	 *
 	 * @param timerID the unique id of the timer event to be canceled
 	 * @return the timer event or null if it was not being monitored by Babel
 	 */
@@ -738,7 +778,12 @@ public class Babel {
 		TimerEvent tE = allTimers.remove(timerID);
 		if (tE == null)
 			return null;
-		timerQueue.remove(tE);
+		// Deregistration above is the authority, and it is atomic; the monitor orders this
+		// removal against the periodic re-arm in timerLoop, which holds the same monitor while
+		// it checks allTimers and re-queues. See the comment there.
+		synchronized (tE) {
+			timerQueue.remove(tE);
+		}
 		timersThread.interrupt(); // TODO is this needed?
 		return tE.getTimer();
 	}
